@@ -1,5 +1,5 @@
 // THEPOOLsheets – Offline-Web-App für Leadsheets und Setlists
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 
 /* ------------------------------------------------------------------ *
  * Hilfsfunktionen
@@ -234,7 +234,7 @@ $('#btnDeleteSong').addEventListener('click', async () => {
   const s = songById(state.editSongId); if (!s) return;
   const used = state.setlists.filter((l) => l.songIds.includes(s.id));
   const hint = used.length ? `\n\nEr wird auch aus ${used.length} Setlist(s) entfernt.` : '';
-  if (!confirm(`„${s.title}“ wirklich löschen?${hint}`)) return;
+  if (!await askConfirm(`„${s.title}“ wirklich löschen?${hint}`)) return;
   await delOne('songs', s.id);
   await delOne('files', s.id);
   for (const l of used) { l.songIds = l.songIds.filter((x) => x !== s.id); await putOne('setlists', l); }
@@ -255,6 +255,7 @@ function renderSetlists() {
         <div class="t">${esc(l.name || 'Ohne Namen')}</div>
         <div class="s">${[fmtDate(l.date), `${l.songIds.length} Songs`].filter(Boolean).join(' · ')}</div>
       </div>
+      <button class="act" data-act="delete" aria-label="Löschen">🗑</button>
       <button class="act add" data-act="play" aria-label="Starten">▶</button>
     </li>`).join('');
 }
@@ -263,6 +264,7 @@ $('#setlistList').addEventListener('click', (e) => {
   const l = state.setlists.find((x) => x.id === li.dataset.id);
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'play') return playSetlist(l, 0);
+  if (act === 'delete') return deleteSetlist(l);
   if (act === 'open') openSetlist(l);
 });
 $('#btnNewSetlist').addEventListener('click', async () => {
@@ -357,13 +359,34 @@ $('#btnDupSetlist').addEventListener('click', async () => {
   $('#dlgSetlistMore').close(); openSetlist(l); toast('Setlist dupliziert');
 });
 $('#btnDelSetlist').addEventListener('click', async () => {
-  const l = state.currentSetlist;
-  if (!confirm(`Setlist „${l.name}“ löschen? Die Songs selbst bleiben erhalten.`)) return;
+  const l = state.currentSetlist; if (!l) return;
+  $('#dlgSetlistMore').close();
+  if (await deleteSetlist(l)) showView('setlists');
+});
+
+/* Eigene Rückfrage statt window.confirm – confirm() aus einem offenen
+   <dialog> heraus wird in der iPad-Home-Bildschirm-App oft verschluckt. */
+function askConfirm(text, okLabel = 'Löschen') {
+  return new Promise((resolve) => {
+    const d = $('#dlgConfirm');
+    $('#confirmText').textContent = text;
+    $('#btnConfirmOk').textContent = okLabel;
+    const done = (v) => { d.close(); resolve(v); };
+    $('#btnConfirmOk').onclick = () => done(true);
+    $('#btnConfirmCancel').onclick = () => done(false);
+    d.oncancel = (e) => { e.preventDefault(); done(false); };
+    d.showModal();
+  });
+}
+async function deleteSetlist(l) {
+  if (!await askConfirm(`Setlist „${l.name || 'Ohne Namen'}“ löschen?\nDie Songs selbst bleiben erhalten.`)) return false;
   await delOne('setlists', l.id);
   state.setlists = state.setlists.filter((x) => x.id !== l.id);
-  state.currentSetlist = null;
-  $('#dlgSetlistMore').close(); renderSetlists(); showView('setlists');
-});
+  if (state.currentSetlist?.id === l.id) state.currentSetlist = null;
+  renderSetlists();
+  toast('Setlist gelöscht');
+  return true;
+}
 
 function playSetlist(l, pos) {
   const ids = l.songIds.filter((id) => songById(id));

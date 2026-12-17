@@ -1,6 +1,6 @@
 // Service Worker: hält die komplette App offline verfügbar.
 // Bei jeder Änderung an der App VERSION erhöhen, damit iPads das Update laden.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'leadsheets-' + VERSION;
 const ASSETS = [
   './',
