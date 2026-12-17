@@ -1,6 +1,6 @@
 // Service Worker: hält die komplette App offline verfügbar.
 // Bei jeder Änderung an der App VERSION erhöhen, damit iPads das Update laden.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'leadsheets-' + VERSION;
 const ASSETS = [
   './',
@@ -47,6 +47,10 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  // Band-Bibliothek (GitHub-API / raw) nie über den Cache laufen lassen
+  const u = new URL(e.request.url);
+  if (u.origin !== location.origin && u.origin !== 'https://cdn.jsdelivr.net') return;
+  if (u.origin === location.origin && u.pathname.includes('/data/')) return;
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then((hit) => {
       if (hit) return hit;

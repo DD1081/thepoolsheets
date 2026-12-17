@@ -29,8 +29,18 @@ button, input, textarea { font: inherit; color: inherit; }
 .tabs { display: flex; gap: 6px; background: var(--panel); padding: 4px; border-radius: 12px; flex: 1; max-width: 420px; }
 .tab { flex: 1; border: 0; background: transparent; padding: 10px 14px; border-radius: 9px; font-weight: 600; color: var(--muted); }
 .tab.active { background: var(--panel2); color: var(--text); }
-.icon-btn { margin-left: auto; border: 0; background: var(--panel); width: 44px; height: 44px; border-radius: 12px; font-size: 20px; }
+.icon-btn { border: 0; background: var(--panel); width: 44px; height: 44px; border-radius: 12px; font-size: 20px; }
 
+.sync-status { margin-left: auto; border: 0; background: var(--panel); color: var(--muted); height: 44px; padding: 0 12px;
+  border-radius: 12px; font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+.sync-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #5bd06a; }
+.sync-status.busy::before { background: var(--accent); animation: pulse 1s infinite alternate; }
+.sync-status.offline::before { background: var(--muted); }
+.sync-status.error { color: var(--danger); }
+.sync-status.error::before { background: var(--danger); }
+@keyframes pulse { to { opacity: .3; } }
+@media (max-width: 560px) { .sync-status { font-size: 0; padding: 0 16px; gap: 0; } }
+.badge.local { background: #3a2a0a; color: var(--accent); }
 .install-hint { margin: 12px 20px 0; padding: 12px 14px; background: #2a2210; border: 1px solid #5a4510; border-radius: var(--r); font-size: 15px; }
 .link { background: none; border: 0; color: var(--accent); text-decoration: underline; padding: 0 0 0 6px; }
 

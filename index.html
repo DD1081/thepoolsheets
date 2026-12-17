@@ -21,6 +21,7 @@
     <button class="tab active" data-tab="songs">Songs</button>
     <button class="tab" data-tab="setlists">Setlists</button>
   </nav>
+  <button class="sync-status" id="syncStatus" type="button">…</button>
   <button class="icon-btn" id="btnSettings" aria-label="Einstellungen">⚙︎</button>
 </header>
 
@@ -158,9 +159,21 @@
 
 <dialog id="dlgSettings">
   <div class="dlg">
-    <h2>Einstellungen &amp; Backup</h2>
+    <h2>Band-Bibliothek</h2>
     <p class="muted" id="storageInfo"></p>
-    <p>Die Leadsheets liegen nur auf diesem iPad. Erstelle regelmäßig ein Backup und speichere es z. B. in iCloud Drive. Mit derselben Datei überträgst du deine Bibliothek auch auf ein anderes Gerät.</p>
+    <p>Songs und Setlists sind für die ganze Band online und werden automatisch abgeglichen. Auf diesem Gerät liegt immer eine vollständige Kopie, damit auf der Bühne alles auch ohne Internet funktioniert.</p>
+    <p class="muted" id="syncInfo" style="white-space:pre-line"></p>
+    <div class="stack">
+      <button class="btn primary" id="btnSyncNow">Jetzt abgleichen</button>
+      <button class="btn" id="btnUploadLocal" hidden></button>
+    </div>
+    <label>Band-Schlüssel (zum Ändern) <input type="password" id="bandKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+    <label>Dein Name (erscheint im Änderungsverlauf) <input type="text" id="bandName" autocomplete="off" placeholder="z. B. David"></label>
+    <div class="stack">
+      <button class="btn" id="btnSaveKey">Schlüssel &amp; Namen speichern</button>
+    </div>
+    <h3>Backup</h3>
+    <p class="muted">Zusätzlich zur Band-Bibliothek kannst du eine Sicherungsdatei exportieren oder eine importieren. Importierte Songs werden auch mit der Band geteilt.</p>
     <div class="stack">
       <button class="btn primary" id="btnExport">Backup exportieren</button>
       <label class="btn">Backup importieren
