@@ -1,5 +1,5 @@
-// THEPOOLsheets – Offline-Web-App für Leadsheets und Setlists
-const APP_VERSION = '1.1.1';
+// THEPOOLsheets – Web-App für Leadsheets und Setlists, gemeinsame Band-Bibliothek mit Offline-Kopie
+const APP_VERSION = '1.2.0';
 
 /* ------------------------------------------------------------------ *
  * Hilfsfunktionen
@@ -32,18 +32,24 @@ function busy(on, text = 'Wird verarbeitet …') {
 }
 
 /* ------------------------------------------------------------------ *
- * Datenbank (IndexedDB) – alles bleibt lokal auf dem Gerät
+ * Datenbank (IndexedDB) – lokale Offline-Kopie der Band-Bibliothek
  * ------------------------------------------------------------------ */
 const DB_NAME = 'leadsheets';
 let dbp;
 function db() {
   if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 1);
-    r.onupgradeneeded = () => {
+    const r = indexedDB.open(DB_NAME, 2);
+    r.onupgradeneeded = (ev) => {
       const d = r.result;
-      d.createObjectStore('songs', { keyPath: 'id' });
-      d.createObjectStore('files', { keyPath: 'id' });
-      d.createObjectStore('setlists', { keyPath: 'id' });
+      if (ev.oldVersion < 1) {
+        d.createObjectStore('songs', { keyPath: 'id' });
+        d.createObjectStore('files', { keyPath: 'id' });
+        d.createObjectStore('setlists', { keyPath: 'id' });
+      }
+      if (ev.oldVersion < 2) {
+        d.createObjectStore('synced', { keyPath: 'path' }); // Stand der Band-Bibliothek: Pfad -> Git-Blob-SHA
+        d.createObjectStore('outbox', { keyPath: 'path' }); // lokale Änderungen, die noch hochgeladen werden müssen
+      }
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -125,9 +131,10 @@ async function importFiles(files) {
     try {
       const { kind, rec } = await fileToRecord(f);
       const id = uid();
-      await putOne('files', { id, ...rec });
       const song = { id, title: titleFromName(f.name), key: '', bpm: '', notes: '', type: kind, fileName: f.name, created: Date.now() };
-      await putOne('songs', song);
+      song.filePath = filePathFor(song);
+      await saveFile(song, rec);
+      await saveSong(song);
       state.songs.push(song);
       ok++;
     } catch (e) {
@@ -176,6 +183,7 @@ function renderSongs() {
         <div class="t">${esc(s.title)}</div>
         <div class="s">${esc(metaLine(s)) || '&nbsp;'}</div>
       </div>
+      ${sync.synced.has(songPath(s.id)) && !sync.pending.has(songPath(s.id)) ? '' : '<span class="badge local" title="Noch nicht in der Band-Bibliothek">LOKAL</span>'}
       <span class="badge">${typeLabel[s.type] || ''}</span>
       <button class="act" data-act="edit" aria-label="Bearbeiten">✎</button>
     </li>`).join('');
@@ -210,7 +218,7 @@ $('#dlgSong').addEventListener('close', async () => {
   const s = songById(state.editSongId); if (!s) return;
   const f = $('#dlgSong form');
   Object.assign(s, { title: f.title.value.trim() || s.title, key: f.key.value.trim(), bpm: f.bpm.value.trim(), notes: f.notes.value.trim() });
-  await putOne('songs', s);
+  await saveSong(s);
   renderSongs();
   if (state.currentSetlist) renderSetlistDetail();
 });
@@ -220,9 +228,12 @@ $('#replaceInput').addEventListener('change', async (e) => {
   try {
     busy(true);
     const { kind, rec } = await fileToRecord(file);
-    await putOne('files', { id: s.id, ...rec });
+    const oldPath = s.filePath || filePathFor(s);
     Object.assign(s, { type: kind, fileName: file.name });
-    await putOne('songs', s);
+    s.filePath = filePathFor(s);
+    if (oldPath !== s.filePath) await markDirty(oldPath, 'del');
+    await saveFile(s, rec);
+    await saveSong(s);
     viewerCache.forget(s.id);
     $('#dlgSongFile').textContent = `Datei: ${file.name}`;
     renderSongs();
@@ -237,7 +248,9 @@ $('#btnDeleteSong').addEventListener('click', async () => {
   if (!await askConfirm(`„${s.title}“ wirklich löschen?${hint}`)) return;
   await delOne('songs', s.id);
   await delOne('files', s.id);
-  for (const l of used) { l.songIds = l.songIds.filter((x) => x !== s.id); await putOne('setlists', l); }
+  await markDirty(songPath(s.id), 'del');
+  await markDirty(s.filePath || filePathFor(s), 'del');
+  for (const l of used) { l.songIds = l.songIds.filter((x) => x !== s.id); await saveSetlistObj(l); }
   state.songs = state.songs.filter((x) => x.id !== s.id);
   viewerCache.forget(s.id);
   $('#dlgSong').close('deleted');
@@ -270,7 +283,7 @@ $('#setlistList').addEventListener('click', (e) => {
 $('#btnNewSetlist').addEventListener('click', async () => {
   const l = { id: uid(), name: 'Neue Setlist', date: new Date().toISOString().slice(0, 10), songIds: [], created: Date.now() };
   state.setlists.push(l);
-  await putOne('setlists', l);
+  await saveSetlistObj(l);
   openSetlist(l);
   setTimeout(() => { $('#setlistName').focus(); $('#setlistName').select(); }, 50);
 });
@@ -301,7 +314,7 @@ function renderSetlistDetail() {
     </li>`;
   }).join('');
 }
-const saveSetlist = () => state.currentSetlist && putOne('setlists', state.currentSetlist);
+const saveSetlist = () => state.currentSetlist && saveSetlistObj(state.currentSetlist);
 $('#setlistName').addEventListener('input', (e) => { state.currentSetlist.name = e.target.value; saveSetlist(); });
 $('#setlistDate').addEventListener('change', (e) => { state.currentSetlist.date = e.target.value; saveSetlist(); });
 $('#btnBackSetlists').addEventListener('click', () => { state.currentSetlist = null; renderSetlists(); showView('setlists'); });
@@ -355,7 +368,7 @@ $('#btnMoreClose').addEventListener('click', () => $('#dlgSetlistMore').close())
 $('#btnDupSetlist').addEventListener('click', async () => {
   const src = state.currentSetlist;
   const l = { ...src, id: uid(), name: src.name + ' (Kopie)', songIds: [...src.songIds], created: Date.now() };
-  state.setlists.push(l); await putOne('setlists', l);
+  state.setlists.push(l); await saveSetlistObj(l);
   $('#dlgSetlistMore').close(); openSetlist(l); toast('Setlist dupliziert');
 });
 $('#btnDelSetlist').addEventListener('click', async () => {
@@ -381,6 +394,7 @@ function askConfirm(text, okLabel = 'Löschen') {
 async function deleteSetlist(l) {
   if (!await askConfirm(`Setlist „${l.name || 'Ohne Namen'}“ löschen?\nDie Songs selbst bleiben erhalten.`)) return false;
   await delOne('setlists', l.id);
+  await markDirty(setlistPath(l.id), 'del');
   state.setlists = state.setlists.filter((x) => x.id !== l.id);
   if (state.currentSetlist?.id === l.id) state.currentSetlist = null;
   renderSetlists();
@@ -688,6 +702,313 @@ window.addEventListener('resize', () => {
 });
 
 /* ------------------------------------------------------------------ *
+ * Band-Bibliothek: gemeinsamer Stand im GitHub-Repository
+ * ------------------------------------------------------------------
+ * Alle Songs, Dateien und Setlists liegen im Repo unter data/:
+ *   data/songs/<id>.json, data/setlists/<id>.json, data/files/<id>.<ext>
+ * Jedes Gerät hält eine vollständige Kopie in IndexedDB (offline nutzbar).
+ * Lesen geht ohne Anmeldung. Zum Ändern braucht ein Gerät den Band-Schlüssel
+ * (GitHub-Token mit Schreibrecht nur für dieses Repo).
+ * Gelöschtes wird nach data/_papierkorb/ verschoben, nicht endgültig gelöscht.
+ */
+const REMOTE = { owner: 'dd1081', repo: 'thepoolsheets', branch: 'main', dir: 'data' };
+const TRASH = `${REMOTE.dir}/_papierkorb/`;
+const songPath = (id) => `${REMOTE.dir}/songs/${id}.json`;
+const setlistPath = (id) => `${REMOTE.dir}/setlists/${id}.json`;
+const EXT_BY_TYPE = { pdf: 'pdf', html: 'docx' };
+const MIME_BY_EXT = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
+function filePathFor(song) {
+  let ext = EXT_BY_TYPE[song.type];
+  if (!ext) ext = (/\.([a-z0-9]{2,5})$/i.exec(song.fileName || '')?.[1] || 'jpg').toLowerCase();
+  return `${REMOTE.dir}/files/${song.id}.${ext}`;
+}
+const getKey = () => localStorage.getItem('bandKey') || '';
+const getName = () => localStorage.getItem('bandName') || '';
+
+// Feste Feldreihenfolge, damit gleicher Inhalt immer dieselbe Datei ergibt
+const songJson = (s) => JSON.stringify({ id: s.id, title: s.title || '', key: s.key || '', bpm: s.bpm || '', notes: s.notes || '', type: s.type, fileName: s.fileName || '', filePath: s.filePath || filePathFor(s), created: s.created || 0 }, null, 2) + '\n';
+const setlistJson = (l) => JSON.stringify({ id: l.id, name: l.name || '', date: l.date || '', songIds: l.songIds || [], created: l.created || 0 }, null, 2) + '\n';
+
+async function markDirty(path, op = 'put') {
+  if (!path) return;
+  await putOne('outbox', { path, op, t: Date.now() + Math.random() });
+  sync.pending.add(path);
+  schedulePush();
+}
+async function saveSong(s) { s.filePath = s.filePath || filePathFor(s); await putOne('songs', s); await markDirty(songPath(s.id)); }
+async function saveSetlistObj(l) { await putOne('setlists', l); await markDirty(setlistPath(l.id)); }
+async function saveFile(song, rec) {
+  await putOne('files', { id: song.id, data: rec.data, mime: rec.mime || '', fileName: rec.fileName || song.fileName || '', ...(rec.html ? { html: rec.html } : {}) });
+  await markDirty(song.filePath || filePathFor(song));
+}
+
+// Git-Blob-SHA lokal berechnen (gleich wie GitHub), um Unverändertes zu erkennen
+async function gitSha(bytes) {
+  const head = new TextEncoder().encode(`blob ${bytes.byteLength}\0`);
+  const all = new Uint8Array(head.length + bytes.byteLength);
+  all.set(head); all.set(new Uint8Array(bytes), head.length);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const sync = { running: null, pending: new Set(), synced: new Map(), status: 'idle', message: '', pushTimer: null, last: 0 };
+
+class SyncError extends Error {}
+async function gh(path, opts = {}) {
+  const key = getKey();
+  const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${REMOTE.owner}/${REMOTE.repo}/${path}`, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined, cache: 'no-store' });
+  } catch { throw new SyncError('offline'); }
+  if (res.status === 401) throw new SyncError('Der Band-Schlüssel ist ungültig oder abgelaufen.');
+  if (res.status === 403 || res.status === 429) {
+    if (res.headers.get('x-ratelimit-remaining') === '0') throw new SyncError('GitHub-Abfragelimit erreicht. Mit Band-Schlüssel gibt es mehr Abfragen, sonst in einer Stunde wieder.');
+    throw new SyncError(key ? 'Der Band-Schlüssel hat keine Schreibrechte für das Repository.' : 'Zugriff verweigert.');
+  }
+  if (opts.allow?.includes(res.status)) return { status: res.status };
+  if (!res.ok) throw new SyncError(`GitHub antwortet mit Fehler ${res.status}.`);
+  return res.json();
+}
+async function fetchBlob(commit, path, sha) {
+  try {
+    const res = await fetch(`https://raw.githubusercontent.com/${REMOTE.owner}/${REMOTE.repo}/${commit}/${path.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' });
+    if (res.ok) return await res.arrayBuffer();
+  } catch {}
+  const b = await gh(`git/blobs/${sha}`); // Ersatzweg, z. B. bei privatem Repo
+  return b64ToBuf(b.content.replace(/\s/g, ''));
+}
+async function pool(items, n, fn) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
+}
+async function remoteTree() {
+  const ref = await gh(`git/ref/heads/${REMOTE.branch}`);
+  const commit = ref.object.sha;
+  return { commit, async list() {
+    const c = await gh(`git/commits/${commit}`);
+    const t = await gh(`git/trees/${c.tree.sha}?recursive=1`);
+    if (t.truncated) throw new SyncError('Die Band-Bibliothek ist zu groß für eine Abfrage.');
+    const m = new Map();
+    for (const e of t.tree) if (e.type === 'blob' && e.path.startsWith(REMOTE.dir + '/')) m.set(e.path, e);
+    return { treeSha: c.tree.sha, entries: m };
+  } };
+}
+const idFromPath = (p) => p.slice(p.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+const kindOfPath = (p) => (p.startsWith(TRASH) ? null : p.startsWith(`${REMOTE.dir}/songs/`) ? 'songs' : p.startsWith(`${REMOTE.dir}/setlists/`) ? 'setlists' : p.startsWith(`${REMOTE.dir}/files/`) ? 'files' : null);
+
+/* Änderungen anderer holen */
+async function pull() {
+  const rt = await remoteTree();
+  if (rt.commit === localStorage.getItem('syncCommit')) return false;
+  const { entries } = await rt.list();
+  const remote = new Map([...entries].filter(([p]) => kindOfPath(p)));
+  const pending = new Set((await getAll('outbox')).map((o) => o.path));
+  const known = new Map((await getAll('synced')).map((r) => [r.path, r.sha]));
+  const todo = [...remote.values()].filter((e) => known.get(e.path) !== e.sha && !pending.has(e.path));
+  let changed = 0;
+  const metas = new Map();
+  // erst Songs/Setlists, dann Dateien (die brauchen den Song-Typ)
+  await pool(todo.filter((e) => kindOfPath(e.path) !== 'files'), 6, async (e) => {
+    const obj = JSON.parse(new TextDecoder().decode(await fetchBlob(rt.commit, e.path, e.sha)));
+    const kind = kindOfPath(e.path);
+    if (kind === 'songs') metas.set(obj.id, obj);
+    await putOne(kind, obj);
+    await putOne('synced', { path: e.path, sha: e.sha });
+    changed++;
+  });
+  await pool(todo.filter((e) => kindOfPath(e.path) === 'files'), 4, async (e) => {
+    const id = idFromPath(e.path);
+    const song = metas.get(id) || await getOne('songs', id);
+    const data = await fetchBlob(rt.commit, e.path, e.sha);
+    const ext = e.path.slice(e.path.lastIndexOf('.') + 1).toLowerCase();
+    const rec = { id, data, mime: MIME_BY_EXT[ext] || '', fileName: song?.fileName || `${id}.${ext}` };
+    if (song?.type === 'html' || ext === 'docx') {
+      try { rec.html = (await window.mammoth.convertToHtml({ arrayBuffer: data.slice(0) })).value; } catch { rec.html = '<p>Word-Datei konnte nicht gelesen werden.</p>'; }
+    }
+    await putOne('files', rec);
+    await putOne('synced', { path: e.path, sha: e.sha });
+    viewerCache.forget(id);
+    changed++;
+  });
+  // anderswo Gelöschtes auch hier entfernen
+  for (const [path] of known) {
+    if (remote.has(path) || pending.has(path)) continue;
+    const kind = kindOfPath(path);
+    if (kind) { await delOne(kind, idFromPath(path)); if (kind === 'files') viewerCache.forget(idFromPath(path)); changed++; }
+    await delOne('synced', path);
+  }
+  localStorage.setItem('syncCommit', rt.commit);
+  return changed > 0;
+}
+
+/* Eigene Änderungen hochladen – alles in einem Commit */
+async function push() {
+  if (!getKey()) return false;
+  const outbox = await getAll('outbox');
+  if (!outbox.length) return false;
+  const known = new Map((await getAll('synced')).map((r) => [r.path, r.sha]));
+  const puts = []; const dels = [];
+  for (const o of outbox) {
+    if (o.op === 'del') { dels.push(o); continue; }
+    const kind = kindOfPath(o.path);
+    let bytes;
+    if (kind === 'songs') { const s = await getOne('songs', idFromPath(o.path)); if (s) bytes = new TextEncoder().encode(songJson(s)); }
+    else if (kind === 'setlists') { const l = await getOne('setlists', idFromPath(o.path)); if (l) bytes = new TextEncoder().encode(setlistJson(l)); }
+    else if (kind === 'files') { const f = await getOne('files', idFromPath(o.path)); if (f) bytes = f.data; }
+    if (!bytes) { puts.push({ o, skip: true }); continue; }
+    const sha = await gitSha(bytes);
+    puts.push({ o, bytes, sha, skip: sha === known.get(o.path) });
+  }
+  const upload = puts.filter((p) => !p.skip);
+  // große Dateien vorab als Blob hochladen
+  await pool(upload.filter((p) => kindOfPath(p.o.path) === 'files'), 3, async (p) => {
+    const b = await gh('git/blobs', { method: 'POST', body: { content: bufToB64(p.bytes), encoding: 'base64' } });
+    p.sha = b.sha;
+  });
+  let done = false;
+  for (let attempt = 0; attempt < 4 && !done; attempt++) {
+    const rt = await remoteTree();
+    const { treeSha, entries } = await rt.list();
+    const tree = [];
+    for (const p of upload) {
+      if (entries.get(p.o.path)?.sha === p.sha) continue;
+      if (kindOfPath(p.o.path) === 'files') tree.push({ path: p.o.path, mode: '100644', type: 'blob', sha: p.sha });
+      else tree.push({ path: p.o.path, mode: '100644', type: 'blob', content: new TextDecoder().decode(p.bytes) });
+    }
+    for (const d of dels) {
+      const e = entries.get(d.path); if (!e) continue;
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      tree.push({ path: TRASH + e.path.slice(REMOTE.dir.length + 1).replace(/(\.[^./]+)$/, `__${stamp}$1`), mode: '100644', type: 'blob', sha: e.sha });
+      tree.push({ path: e.path, mode: '100644', type: 'blob', sha: null });
+    }
+    if (!tree.length) { done = true; break; }
+    const nt = await gh('git/trees', { method: 'POST', body: { base_tree: treeSha, tree } });
+    const who = getName() ? ` (${getName()})` : '';
+    const n = tree.filter((t) => t.sha !== null).length;
+    const c = await gh('git/commits', { method: 'POST', body: { message: `Band-Bibliothek: ${n} Änderung(en)${who}`, tree: nt.sha, parents: [rt.commit] } });
+    const r = await gh(`git/refs/heads/${REMOTE.branch}`, { method: 'PATCH', body: { sha: c.sha, force: false }, allow: [409, 422] });
+    if (r.status) continue; // jemand anderes war schneller – neu aufsetzen
+    done = true;
+  }
+  if (!done) throw new SyncError('Gleichzeitige Änderungen von mehreren Geräten. Bitte gleich noch einmal synchronisieren.');
+  // erledigte Einträge abhaken (außer sie wurden währenddessen erneut geändert)
+  for (const p of puts) {
+    const cur = await getOne('outbox', p.o.path);
+    if (cur && cur.t === p.o.t) {
+      await delOne('outbox', p.o.path);
+      if (p.sha && !p.skip) await putOne('synced', { path: p.o.path, sha: p.sha });
+    }
+  }
+  for (const d of dels) {
+    const cur = await getOne('outbox', d.path);
+    if (cur && cur.t === d.t) { await delOne('outbox', d.path); await delOne('synced', d.path); }
+  }
+  return true;
+}
+
+function setSyncStatus(status, message = '') {
+  sync.status = status; sync.message = message;
+  const el = $('#syncStatus');
+  const pendingN = sync.pending.size;
+  const label = {
+    idle: pendingN ? (getKey() ? `${pendingN} Änderung(en) warten` : 'Nur lesen') : 'Aktuell',
+    busy: 'Synchronisiere …',
+    offline: pendingN ? `Offline · ${pendingN} warten` : 'Offline',
+    error: 'Sync-Problem',
+  }[status];
+  el.textContent = label;
+  el.className = `sync-status ${status}`;
+  el.title = message || label;
+  renderSyncInfo();
+}
+async function refreshSyncSets() {
+  sync.pending = new Set((await getAll('outbox')).map((o) => o.path));
+  sync.synced = new Map((await getAll('synced')).map((r) => [r.path, r.sha]));
+}
+function syncNow({ quiet = true } = {}) {
+  if (sync.running) return sync.running;
+  if (location.protocol === 'file:') return Promise.resolve();
+  sync.running = (async () => {
+    setSyncStatus('busy');
+    try {
+      await push();
+      let changed = false;
+      if (!V.open) changed = await pull();
+      await refreshSyncSets();
+      if (changed) {
+        await loadAll();
+        if (state.currentSetlist) state.currentSetlist = state.setlists.find((x) => x.id === state.currentSetlist.id) || null;
+        renderSongs(); renderSetlists();
+        if (state.currentSetlist) renderSetlistDetail();
+        else if ($('#view-setlist').classList.contains('active')) showView('setlists');
+        if (!quiet || sync.last) toast('Band-Bibliothek aktualisiert');
+      }
+      sync.last = Date.now();
+      localStorage.setItem('syncLast', String(sync.last));
+      setSyncStatus('idle');
+    } catch (e) {
+      await refreshSyncSets().catch(() => {});
+      if (e instanceof SyncError && e.message === 'offline') setSyncStatus('offline');
+      else { setSyncStatus('error', e.message || String(e)); if (!quiet) alert(e.message || e); }
+    } finally { sync.running = null; }
+  })();
+  return sync.running;
+}
+function schedulePush() {
+  clearTimeout(sync.pushTimer);
+  if (!getKey()) { setSyncStatus(sync.status === 'busy' ? 'idle' : sync.status); return; }
+  sync.pushTimer = setTimeout(() => syncNow(), 3000);
+}
+const isLocalOnly = (path) => !sync.synced.has(path) && !sync.pending.has(path);
+function localOnlyItems() {
+  return [
+    ...state.songs.filter((s) => isLocalOnly(songPath(s.id))).map((s) => ({ kind: 'song', s })),
+    ...state.setlists.filter((l) => isLocalOnly(setlistPath(l.id))).map((l) => ({ kind: 'setlist', l })),
+  ];
+}
+function renderSyncInfo() {
+  const box = $('#syncInfo'); if (!box) return;
+  const last = +localStorage.getItem('syncLast') || 0;
+  const lines = [];
+  lines.push(getKey() ? 'Dieses Gerät darf die Band-Bibliothek ändern.' : 'Ohne Band-Schlüssel kann dieses Gerät die Band-Bibliothek nur lesen. Eigene Änderungen bleiben auf diesem Gerät, bis ein Schlüssel eingetragen ist.');
+  if (last) lines.push(`Zuletzt abgeglichen: ${new Date(last).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}`);
+  if (sync.pending.size) lines.push(`${sync.pending.size} Änderung(en) noch nicht hochgeladen.`);
+  if (sync.status === 'error' && sync.message) lines.push(`Problem: ${sync.message}`);
+  box.textContent = lines.join('\n');
+  const lo = localOnlyItems();
+  $('#btnUploadLocal').hidden = !lo.length;
+  $('#btnUploadLocal').textContent = `${lo.length} Einträge nur auf diesem Gerät – in die Band-Bibliothek hochladen`;
+}
+async function uploadLocalOnly() {
+  for (const it of localOnlyItems()) {
+    if (it.kind === 'song') { await saveSong(it.s); await markDirty(it.s.filePath || filePathFor(it.s)); }
+    else await saveSetlistObj(it.l);
+  }
+  renderSyncInfo();
+  if (!getKey()) return toast('Gemerkt. Hochgeladen wird, sobald ein Band-Schlüssel eingetragen ist.');
+  await syncNow({ quiet: false });
+  renderSongs();
+}
+
+$('#btnSaveKey').addEventListener('click', async () => {
+  const key = $('#bandKey').value.trim();
+  const name = $('#bandName').value.trim();
+  if (key) localStorage.setItem('bandKey', key); else localStorage.removeItem('bandKey');
+  if (name) localStorage.setItem('bandName', name); else localStorage.removeItem('bandName');
+  toast(key ? 'Band-Schlüssel gespeichert' : 'Band-Schlüssel entfernt');
+  await syncNow({ quiet: false });
+});
+$('#btnSyncNow').addEventListener('click', () => syncNow({ quiet: false }));
+$('#btnUploadLocal').addEventListener('click', uploadLocalOnly);
+$('#syncStatus').addEventListener('click', () => syncNow({ quiet: false }));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - sync.last > 30000) syncNow(); });
+window.addEventListener('online', () => syncNow());
+setInterval(() => { if (document.visibilityState === 'visible' && !V.open) syncNow(); }, 5 * 60 * 1000);
+
+/* ------------------------------------------------------------------ *
  * Backup (Export / Import)
  * ------------------------------------------------------------------ */
 function bufToB64(buf) {
@@ -728,12 +1049,17 @@ async function importBackup(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { return alert('Die Datei ist kein gültiges Backup.'); }
   if (data.app !== 'leadsheets') return alert('Die Datei ist kein Leadsheets-Backup.');
-  if (!confirm(`${data.songs.length} Songs und ${data.setlists.length} Setlists importieren?\n\nVorhandene Einträge bleiben erhalten; gleiche Einträge aus dem Backup werden aktualisiert.`)) return;
+  if (!await askConfirm(`${data.songs.length} Songs und ${data.setlists.length} Setlists importieren?\n\nVorhandene Einträge bleiben erhalten; gleiche Einträge aus dem Backup werden aktualisiert. Neues und Geändertes landet auch in der Band-Bibliothek.`, 'Importieren')) return;
   busy(true, 'Backup wird importiert …');
   try {
-    for (const f of data.files) await putOne('files', { ...f, data: b64ToBuf(f.data) });
-    for (const s of data.songs) await putOne('songs', s);
-    for (const l of data.setlists) await putOne('setlists', l);
+    const songsById = new Map(data.songs.map((x) => [x.id, x]));
+    for (const s of data.songs) if (!s.filePath) s.filePath = filePathFor(s);
+    for (const f of data.files) {
+      const song = songsById.get(f.id); if (!song) continue;
+      await saveFile(song, { ...f, data: b64ToBuf(f.data) });
+    }
+    for (const s of data.songs) await saveSong(s);
+    for (const l of data.setlists) await saveSetlistObj(l);
     for (const s of data.songs) viewerCache.forget(s.id);
     await loadAll();
     renderSongs(); renderSetlists();
@@ -752,6 +1078,9 @@ $('#btnSettings').addEventListener('click', async () => {
     if (persisted !== undefined) info += persisted ? ' · Speicher dauerhaft geschützt' : ' · Speicher nicht dauerhaft geschützt – App über den Home-Bildschirm nutzen';
   } catch {}
   $('#storageInfo').textContent = info;
+  $('#bandKey').value = getKey();
+  $('#bandName').value = getName();
+  renderSyncInfo();
   $('#appVersion').textContent = `Version ${APP_VERSION}`;
   $('#dlgSettings').showModal();
 });
@@ -785,6 +1114,9 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 /* ------------------------------------------------------------------ */
 (async function init() {
   await loadAll();
+  await refreshSyncSets();
   renderSongs();
   renderSetlists();
+  setSyncStatus('idle');
+  syncNow();
 })();

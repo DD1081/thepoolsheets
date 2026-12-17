@@ -1,6 +1,6 @@
 # THEPOOLsheets
 
-Offline-Web-App fürs iPad: Leadsheets (PDF, Word .docx, Bilder) verwalten, Setlists bauen und auf der Bühne im Vollbild durchblättern.
+Web-App fürs iPad: Leadsheets (PDF, Word .docx, Bilder) verwalten, Setlists bauen und auf der Bühne im Vollbild durchblättern. Songs und Setlists liegen als gemeinsame Band-Bibliothek im Ordner `data/` dieses Repositorys; jedes Gerät hält eine Offline-Kopie.
 
 ## Auf GitHub Pages veröffentlichen
 
@@ -15,7 +15,13 @@ Offline-Web-App fürs iPad: Leadsheets (PDF, Word .docx, Bilder) verwalten, Setl
 2. **Teilen → Zum Home-Bildschirm**.
 3. Die App ab jetzt nur noch über das Icon starten. Danach funktioniert sie komplett offline.
 
-Wichtig: Die Leadsheets werden nur auf dem iPad gespeichert, nicht auf GitHub. Im Repository liegt nur der Programmcode. Unter ⚙︎ regelmäßig ein Backup exportieren (z. B. nach iCloud Drive).
+## Band-Bibliothek
+
+- Alle Songs, Dateien und Setlists liegen in `data/` (`songs/<id>.json`, `files/<id>.<ext>`, `setlists/<id>.json`).
+- Beim Start, beim Zurückkehren in die App und alle 5 Minuten holt jedes Gerät den neuesten Stand und speichert ihn lokal. Auf der Bühne geht alles ohne Internet.
+- Lesen geht ohne Anmeldung. Zum Ändern trägt man unter ⚙︎ den **Band-Schlüssel** ein: ein GitHub-Token (fine-grained), das nur für dieses Repository gilt und nur **Contents: Read and write** darf. Änderungen ohne Schlüssel bleiben auf dem Gerät und werden hochgeladen, sobald ein Schlüssel da ist.
+- Jede Änderung ist ein Commit, der ganze Verlauf bleibt erhalten. Gelöschtes landet in `data/_papierkorb/` und kann von dort zurückgeholt werden.
+- Gleichzeitige Änderungen an verschiedenen Songs vertragen sich; ändern zwei Leute denselben Song, gilt die zuletzt hochgeladene Fassung.
 
 ## Bedienung auf der Bühne
 
